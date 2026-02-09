@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>Photo Puzzle</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, "Noto Sans KR", sans-serif; }
+    body { margin:0; background:#111; color:#eee; display:flex; flex-direction:column; min-height:100vh; }
+    header { padding:12px 14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; border-bottom:1px solid #2a2a2a;}
+    button, select, input[type="file"] {
+      font-size:14px; padding:10px 12px; border-radius:10px; border:1px solid #333; background:#1b1b1b; color:#eee;
+    }
+    button { cursor:pointer; }
+    main { flex:1; display:flex; justify-content:center; align-items:center; padding:14px; }
+    #wrap { width:min(92vw, 560px); }
+    #canvas { width:100%; aspect-ratio:1/1; background:#0b0b0b; border:1px solid #2a2a2a; border-radius:14px; touch-action:none; }
+    .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+    .hint { font-size:12px; opacity:.75; margin-left:auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="row">
+      <input id="file" type="file" accept="image/*" />
+      <select id="size">
+        <option value="3">3 x 3</option>
+        <option value="4">4 x 4</option>
+        <option value="5">5 x 5</option>
+        <option value="6">6 x 6</option>
+      </select>
+      <button id="shuffle">섞기</button>
+      <button id="reset">초기화</button>
+      <span class="hint">사진 선택 → 자동 시작 / 조각 드래그해서 맞추기</span>
+    </div>
+  </header>
+
+  <main>
+    <div id="wrap">
+      <canvas id="canvas" width="800" height="800"></canvas>
+    </div>
+  </main>
+
+<script>
+(() => {
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const fileInput = document.getElementById('file');
+  const sizeSelect = document.getElementById('size');
+  const shuffleBtn = document.getElementById('shuffle');
+  const resetBtn = document.getElementById('reset');
+
+  let img = null;
+  let N = parseInt(sizeSelect.value, 10);
+  let pieces = []; // {id, sx, sy, sw, sh, x, y, w, h, correctX, correctY, locked}
+  let dragging = null; // {piece, dx, dy}
+  const SNAP = 18; // px
+
+  function fitCanvasToCSS() {
+    // CSS 크기에 맞춰 실제 캔버스 해상도 조정(선명)
+    const rect = canvas.getBoundingClientRect();
+    const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function cropSquare(imgW, imgH) {
+    const c = Math.min(imgW, imgH);
+    return {
+      sx: Math.floor((imgW - c) / 2),
+      sy: Math.floor((imgH - c) / 2),
+      s: c
+    };
+  }
+
+  function buildPuzzle() {
+    if (!img) return;
+    N = parseInt(sizeSelect.value, 10);
+
+    const rect = canvas.getBoundingClientRect();
+    const boardW = rect.width;
+    const boardH = rect.height;
+
+    const pieceW = boardW / N;
+    const pieceH = boardH / N;
+
+    const { sx, sy, s } = cropSquare(img.naturalWidth, img.naturalHeight);
+    const cell = s / N;
+
+    pieces = [];
+    let id = 0;
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const correctX = x * pieceW;
+        const correctY = y * pieceH;
+
+        pieces.push({
+          id: id++,
+          sx: sx + x * cell,
+          sy: sy + y * cell,
+          sw: cell,
+          sh: cell,
+          x: correctX,
+          y: correctY,
+          w: pieceW,
+          h: pieceH,
+          correctX,
+          correctY,
+          locked: false
+        });
+      }
+    }
+    shufflePieces();
+    draw();
+  }
+
+  function shufflePieces() {
+    if (!pieces.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const boardW = rect.width;
+    const boardH = rect.height;
+
+    for (const p of pieces) {
+      p.locked = false;
+      p.x = Math.random() * (boardW - p.w);
+      p.y = Math.random() * (boardH - p.h);
+    }
+    draw();
+  }
+
+  function reset() {
+    img = null;
+    pieces = [];
+    dragging = null;
+    draw();
+  }
+
+  function draw() {
+    const rect = canvas.getBoundingClientRect();
+    const W = rect.width, H = rect.height;
+
+    ctx.clearRect(0, 0, W, H);
+
+    // board bg
+    ctx.fillStyle = '#0b0b0b';
+    ctx.fillRect(0, 0, W, H);
+
+    if (!img) {
+      ctx.fillStyle = '#cfcfcf';
+      ctx.font = '16px system-ui, -apple-system, Segoe UI, Roboto, "Noto Sans KR"';
+      ctx.textAlign = 'center';
+      ctx.fillText('상단에서 사진을 선택하세요', W/2, H/2);
+      return;
+    }
+
+    // grid outline (subtle)
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    for (let i=1;i<N;i++){
+      ctx.beginPath(); ctx.moveTo(i*W/N,0); ctx.lineTo(i*W/N,H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0,i*H/N); ctx.lineTo(W,i*H/N); ctx.stroke();
+    }
+
+    // pieces
+    for (const p of pieces) {
+      // shadow
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.6)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 2;
+
+      ctx.drawImage(img, p.sx, p.sy, p.sw, p.sh, p.x, p.y, p.w, p.h);
+      ctx.restore();
+
+      // border for unlocked pieces
+      if (!p.locked) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+        ctx.strokeRect(p.x+0.5, p.y+0.5, p.w-1, p.h-1);
+      }
+    }
+  }
+
+  function getPointerPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    const p = (e.touches && e.touches[0]) ? e.touches[0] : e;
+    return { x: p.clientX - rect.left, y: p.clientY - rect.top };
+  }
+
+  function hitTest(x, y) {
+    // 위에 있는 조각부터 잡히도록 뒤에서 앞으로 검사
+    for (let i = pieces.length - 1; i >= 0; i--) {
+      const p = pieces[i];
+      if (p.locked) continue;
+      if (x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) {
+        return { p, index: i };
+      }
+    }
+    return null;
+  }
+
+  function bringToFront(index) {
+    const [p] = pieces.splice(index, 1);
+    pieces.push(p);
+  }
+
+  function trySnap(p) {
+    const dx = p.x - p.correctX;
+    const dy = p.y - p.correctY;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= SNAP) {
+      p.x = p.correctX;
+      p.y = p.correctY;
+      p.locked = true;
+      return true;
+    }
+    return false;
+  }
+
+  function checkComplete() {
+    return pieces.length && pieces.every(p => p.locked);
+  }
+
+  function celebrate() {
+    // 간단한 완성 표시
+    const rect = canvas.getBoundingClientRect();
+    const W = rect.width, H = rect.height;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 22px system-ui, -apple-system, Segoe UI, Roboto, "Noto Sans KR"';
+    ctx.textAlign = 'center';
+    ctx.fillText('완성! 🎉', W/2, H/2);
+    ctx.restore();
+  }
+
+  // pointer events
+  function onDown(e) {
+    if (!img) return;
+    e.preventDefault();
+    const { x, y } = getPointerPos(e);
+    const hit = hitTest(x, y);
+    if (!hit) return;
+
+    bringToFront(hit.index);
+    dragging = { piece: hit.p, dx: x - hit.p.x, dy: y - hit.p.y };
+    draw();
+  }
+  function onMove(e) {
+    if (!dragging) return;
+    e.preventDefault();
+    const { x, y } = getPointerPos(e);
+    dragging.piece.x = x - dragging.dx;
+    dragging.piece.y = y - dragging.dy;
+    draw();
+  }
+  function onUp(e) {
+    if (!dragging) return;
+    e.preventDefault();
+    const p = dragging.piece;
+    dragging = null;
+    trySnap(p);
+    draw();
+    if (checkComplete()) celebrate();
+  }
+
+  canvas.addEventListener('pointerdown', onDown, { passive:false });
+  canvas.addEventListener('pointermove', onMove, { passive:false });
+  canvas.addEventListener('pointerup', onUp, { passive:false });
+  canvas.addEventListener('pointercancel', onUp, { passive:false });
+
+  // mobile safari fallback touch
+  canvas.addEventListener('touchstart', onDown, { passive:false });
+  canvas.addEventListener('touchmove', onMove, { passive:false });
+  canvas.addEventListener('touchend', onUp, { passive:false });
+
+  // controls
+  fileInput.addEventListener('change', async () => {
+    const f = fileInput.files && fileInput.files[0];
+    if (!f) return;
+
+    const url = URL.createObjectURL(f);
+    const im = new Image();
+    im.onload = () => {
+      img = im;
+      buildPuzzle();
+      URL.revokeObjectURL(url);
+    };
+    im.src = url;
+  });
+
+  sizeSelect.addEventListener('change', () => buildPuzzle());
+  shuffleBtn.addEventListener('click', shufflePieces);
+  resetBtn.addEventListener('click', reset);
+
+  // initial
+  window.addEventListener('resize', () => { fitCanvasToCSS(); draw(); });
+  fitCanvasToCSS();
+  draw();
+})();
+</script>
+</body>
+</html>
