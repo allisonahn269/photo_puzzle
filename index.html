@@ -107,9 +107,30 @@ function getImageFromURL() {
       <canvas id="canvas" width="800" height="800"></canvas>
     </div>
   </main>
-
 <script>
 (() => {
+  // 🔗 URL 파라미터에서 이미지 불러오기
+  function getImageFromURL() {
+    const params = new URLSearchParams(window.location.search);
+    const imgUrl = params.get("img");
+    if (!imgUrl) return null;
+
+    const im = new Image();
+    // crossOrigin은 CORS 허용 서버에서만 의미가 있음 (Drive는 막힐 수 있음)
+    im.crossOrigin = "anonymous";
+    im.src = imgUrl;
+    return im;
+  }
+
+  // ✅ Fullscreen helper (가능한 경우만)
+  async function requestFullscreenSafe() {
+    const el = document.documentElement;
+    try {
+      if (el.requestFullscreen) await el.requestFullscreen();
+      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+    } catch (e) {}
+  }
+
   const canvas = document.getElementById('canvas');
   const ctx = canvas.getContext('2d');
   const fileInput = document.getElementById('file');
@@ -117,21 +138,16 @@ function getImageFromURL() {
   const shuffleBtn = document.getElementById('shuffle');
   const resetBtn = document.getElementById('reset');
 
+  const overlay = document.getElementById('startOverlay');
+  const startBtn = document.getElementById('startBtn');
+
   let img = null;
-  const urlImage = getImageFromURL();
-if (urlImage) {
-  urlImage.onload = () => {
-    img = urlImage;
-    buildPuzzle();
-  };
-}
   let N = parseInt(sizeSelect.value, 10);
-  let pieces = []; // {id, sx, sy, sw, sh, x, y, w, h, correctX, correctY, locked}
-  let dragging = null; // {piece, dx, dy}
-  const SNAP = 18; // px
+  let pieces = [];
+  let dragging = null;
+  const SNAP = 18;
 
   function fitCanvasToCSS() {
-    // CSS 크기에 맞춰 실제 캔버스 해상도 조정(선명)
     const rect = canvas.getBoundingClientRect();
     const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
     canvas.width = Math.round(rect.width * dpr);
@@ -216,7 +232,6 @@ if (urlImage) {
 
     ctx.clearRect(0, 0, W, H);
 
-    // board bg
     ctx.fillStyle = '#0b0b0b';
     ctx.fillRect(0, 0, W, H);
 
@@ -228,16 +243,13 @@ if (urlImage) {
       return;
     }
 
-    // grid outline (subtle)
     ctx.strokeStyle = 'rgba(255,255,255,0.08)';
     for (let i=1;i<N;i++){
       ctx.beginPath(); ctx.moveTo(i*W/N,0); ctx.lineTo(i*W/N,H); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0,i*H/N); ctx.lineTo(W,i*H/N); ctx.stroke();
     }
 
-    // pieces
     for (const p of pieces) {
-      // shadow
       ctx.save();
       ctx.shadowColor = 'rgba(0,0,0,0.6)';
       ctx.shadowBlur = 8;
@@ -246,7 +258,6 @@ if (urlImage) {
       ctx.drawImage(img, p.sx, p.sy, p.sw, p.sh, p.x, p.y, p.w, p.h);
       ctx.restore();
 
-      // border for unlocked pieces
       if (!p.locked) {
         ctx.strokeStyle = 'rgba(255,255,255,0.18)';
         ctx.strokeRect(p.x+0.5, p.y+0.5, p.w-1, p.h-1);
@@ -261,7 +272,6 @@ if (urlImage) {
   }
 
   function hitTest(x, y) {
-    // 위에 있는 조각부터 잡히도록 뒤에서 앞으로 검사
     for (let i = pieces.length - 1; i >= 0; i--) {
       const p = pieces[i];
       if (p.locked) continue;
@@ -295,7 +305,6 @@ if (urlImage) {
   }
 
   function celebrate() {
-    // 간단한 완성 표시
     const rect = canvas.getBoundingClientRect();
     const W = rect.width, H = rect.height;
     ctx.save();
@@ -308,14 +317,12 @@ if (urlImage) {
     ctx.restore();
   }
 
-  // pointer events
   function onDown(e) {
     if (!img) return;
     e.preventDefault();
     const { x, y } = getPointerPos(e);
     const hit = hitTest(x, y);
     if (!hit) return;
-
     bringToFront(hit.index);
     dragging = { piece: hit.p, dx: x - hit.p.x, dy: y - hit.p.y };
     draw();
@@ -342,13 +349,10 @@ if (urlImage) {
   canvas.addEventListener('pointermove', onMove, { passive:false });
   canvas.addEventListener('pointerup', onUp, { passive:false });
   canvas.addEventListener('pointercancel', onUp, { passive:false });
-
-  // mobile safari fallback touch
   canvas.addEventListener('touchstart', onDown, { passive:false });
   canvas.addEventListener('touchmove', onMove, { passive:false });
   canvas.addEventListener('touchend', onUp, { passive:false });
 
-  // controls
   fileInput.addEventListener('change', async () => {
     const f = fileInput.files && fileInput.files[0];
     if (!f) return;
@@ -367,33 +371,32 @@ if (urlImage) {
   shuffleBtn.addEventListener('click', shufflePieces);
   resetBtn.addEventListener('click', reset);
 
-  // initial
+  // ✅ Start overlay click
+  startBtn.addEventListener('click', async () => {
+    await requestFullscreenSafe();
+    overlay.classList.add('hidden');
+    // (선택) 여기서 fileInput.click()은 iOS에서 막힐 수 있어 주석 권장
+    // fileInput.click();
+  });
+
+  // ✅ URL에 img가 있으면 자동 로드 (오버레이는 그대로 두고, 시작 누르면 플레이)
+  const urlImage = getImageFromURL();
+  if (urlImage) {
+    urlImage.onload = () => {
+      img = urlImage;
+      buildPuzzle();
+      draw();
+    };
+    urlImage.onerror = () => {
+      // URL 이미지 로드 실패 시: 그냥 사용자에게 파일 선택하도록 둠
+      console.warn('URL 이미지 로드 실패:', urlImage.src);
+    };
+  }
+
   window.addEventListener('resize', () => { fitCanvasToCSS(); draw(); });
   fitCanvasToCSS();
   draw();
 })();
-  // ✅ Fullscreen helper (가능한 경우만)
-async function requestFullscreenSafe() {
-  const el = document.documentElement;
-  try {
-    if (el.requestFullscreen) await el.requestFullscreen();
-    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen(); // 일부 Safari
-  } catch (e) {
-    // 전체화면 실패해도 게임은 진행
-  }
-}
-
-const overlay = document.getElementById('startOverlay');
-const startBtn = document.getElementById('startBtn');
-
-startBtn.addEventListener('click', async () => {
-  await requestFullscreenSafe();
-  overlay.classList.add('hidden');
-
-  // UX: 시작 후 바로 파일 선택 유도(선택)
-  // iOS에서 자동으로 파일 선택창은 막힐 수 있어 버튼은 안내만 하는 용도
-  fileInput.click();
-});
 </script>
 </body>
 </html>
